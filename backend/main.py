@@ -1,5 +1,7 @@
 from typing import Optional
 from datetime import datetime, timezone
+import jwt
+from pydantic import BaseModel, EmailStr
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
@@ -19,6 +21,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+class GoogleAuthRequest(BaseModel):
+    credential: Optional[str] = None
+    email: Optional[EmailStr] = None
+    name: Optional[str] = None
+    role: Optional[str] = "user"
+
+
 @app.post("/api/auth/register", status_code=201)
 def register(user: UserCreate, db: Session = Depends(get_db)):
     if db.query(User).filter(User.email == user.email).first():
@@ -34,6 +44,7 @@ def register(user: UserCreate, db: Session = Depends(get_db)):
     db.refresh(new_user)
     return {"id": new_user.id, "name": new_user.name, "email": new_user.email, "role": new_user.role}
 
+
 @app.post("/api/auth/login")
 def login(creds: UserLogin, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == creds.email).first()
@@ -41,6 +52,39 @@ def login(creds: UserLogin, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Invalid credentials")
     token = create_token(user.id, user.role)
     return {"access_token": token, "token_type": "bearer", "role": user.role, "name": user.name}
+
+
+@app.post("/api/auth/google")
+def google_login(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
+    email = payload.email
+    name = payload.name
+
+    if payload.credential:
+        try:
+            unverified = jwt.decode(payload.credential, options={"verify_signature": False})
+            email = unverified.get("email", email)
+            name = unverified.get("name", name)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid Google credential token")
+
+    if not email:
+        raise HTTPException(status_code=400, detail="Google account email is required")
+
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        user = User(
+            name=name or email.split("@")[0].replace(".", " ").title(),
+            email=email,
+            hashed_password=hash_password(f"google-oauth-{email}"),
+            role=payload.role if payload.role in ["user", "admin"] else "user",
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
+    token = create_token(user.id, user.role)
+    return {"access_token": token, "token_type": "bearer", "role": user.role, "name": user.name}
+
 
 @app.post("/api/events", status_code=201)
 def create_event(event: EventCreate, db: Session = Depends(get_db), _: User = Depends(require_admin)):
@@ -52,10 +96,12 @@ def create_event(event: EventCreate, db: Session = Depends(get_db), _: User = De
     db.refresh(new_event)
     return new_event
 
+
 @app.get("/api/events")
 def list_upcoming_events(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     return db.query(Event).filter(Event.date_time >= now).order_by(Event.date_time.asc()).all()
+
 
 @app.get("/api/events/search")
 def search_events(
@@ -86,6 +132,7 @@ def search_events(
         query = query.filter(Event.ticket_price <= max_price)
     return query.all()
 
+
 @app.put("/api/events/{event_id}")
 def update_event(event_id: int, updates: EventUpdate, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     event = db.query(Event).filter(Event.id == event_id).first()
@@ -102,6 +149,7 @@ def update_event(event_id: int, updates: EventUpdate, db: Session = Depends(get_
     db.refresh(event)
     return event
 
+
 @app.delete("/api/events/{event_id}", status_code=204)
 def delete_event(event_id: int, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     event = db.query(Event).filter(Event.id == event_id).first()
@@ -109,6 +157,7 @@ def delete_event(event_id: int, db: Session = Depends(get_db), _: User = Depends
         raise HTTPException(status_code=404, detail="Event not found")
     db.delete(event)
     db.commit()
+
 
 @app.post("/api/events/{event_id}/book", status_code=201)
 def book_tickets(event_id: int, req: BookRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -136,6 +185,7 @@ def book_tickets(event_id: int, req: BookRequest, db: Session = Depends(get_db),
     db.refresh(booking)
     return booking
 
+
 @app.post("/api/events/{event_id}/add-seats")
 def add_seats(event_id: int, req: AddSeatsRequest, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     if req.seats < 1:
@@ -147,6 +197,7 @@ def add_seats(event_id: int, req: AddSeatsRequest, db: Session = Depends(get_db)
     db.commit()
     db.refresh(event)
     return event
+
 
 @app.get("/api/bookings/me")
 def get_my_bookings(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -168,6 +219,7 @@ def get_my_bookings(db: Session = Depends(get_db), current_user: User = Depends(
             } if b.event else None
         })
     return result
+
 
 @app.post("/api/bookings/{booking_id}/cancel")
 def cancel_booking(booking_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
