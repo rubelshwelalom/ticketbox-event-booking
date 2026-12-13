@@ -13,7 +13,7 @@ const isVideoMedia = (slide) => {
 const DEFAULT_HERO_SLIDES = [
   {
     type: "video",
-    url: "https://assets.mixkit.co/videos/preview/mixkit-crowd-at-a-concert-waving-their-hands-in-the-air-4640-large.mp4",
+    url: "/concert.mp4",
     poster: "https://images.unsplash.com/photo-1540039155733-5bb30b53aa14?auto=format&fit=crop&w=1400&q=80",
     tag: "Live Concerts",
     title: "Feel the energy of live stadium tours",
@@ -21,7 +21,7 @@ const DEFAULT_HERO_SLIDES = [
   },
   {
     type: "video",
-    url: "https://assets.mixkit.co/videos/preview/mixkit-stage-lights-at-a-rock-concert-4643-large.mp4",
+    url: "tech summit.mp4",
     poster: "https://images.unsplash.com/photo-1459749411175-04bf5292ceea?auto=format&fit=crop&w=1400&q=80",
     tag: "Festivals & Nightlife",
     title: "Unforgettable nights under the lights",
