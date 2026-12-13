@@ -4,8 +4,8 @@ from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from database import Base, engine, get_db
-from models import User, Event
-from schemas import UserCreate, UserLogin, EventCreate, EventUpdate
+from models import User, Event, Booking
+from schemas import UserCreate, UserLogin, EventCreate, EventUpdate, BookRequest, AddSeatsRequest
 from auth import hash_password, verify_password, create_token, get_current_user, require_admin
 
 Base.metadata.create_all(bind=engine)
@@ -109,3 +109,82 @@ def delete_event(event_id: int, db: Session = Depends(get_db), _: User = Depends
         raise HTTPException(status_code=404, detail="Event not found")
     db.delete(event)
     db.commit()
+
+@app.post("/api/events/{event_id}/book", status_code=201)
+def book_tickets(event_id: int, req: BookRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    if req.tickets < 1:
+        raise HTTPException(status_code=400, detail="Ticket count must be at least 1")
+    event = db.query(Event).filter(Event.id == event_id).first()
+    if not event:
+        raise HTTPException(status_code=404, detail="Event not found")
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if event.date_time <= now:
+        raise HTTPException(status_code=400, detail="Cannot book past events")
+    if req.tickets > event.seats_available:
+        raise HTTPException(status_code=400, detail="Not enough seats available")
+
+    event.seats_available -= req.tickets
+    booking = Booking(
+        user_id=current_user.id,
+        event_id=event.id,
+        tickets=req.tickets,
+        total_price=event.ticket_price * req.tickets,
+        status="confirmed",
+    )
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    return booking
+
+@app.post("/api/events/{event_id}/add-seats")
+def add_seats(event_id: int, req: AddSeatsRequest, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    if req.seats < 1:
+        raise HTTPException(status_code=400, detail="Seats to add must be at least 1")
+    event = db.query(Event).filter(Event.id == event_id).first()
+    if not event:
+        raise HTTPException(status_code=404, detail="Event not found")
+    event.seats_available += req.seats
+    db.commit()
+    db.refresh(event)
+    return event
+
+@app.get("/api/bookings/me")
+def get_my_bookings(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    bookings = db.query(Booking).filter(Booking.user_id == current_user.id).order_by(Booking.booked_at.desc()).all()
+    result = []
+    for b in bookings:
+        result.append({
+            "id": b.id,
+            "tickets": b.tickets,
+            "total_price": b.total_price,
+            "booked_at": b.booked_at,
+            "status": b.status,
+            "event": {
+                "id": b.event.id,
+                "event_code": b.event.event_code,
+                "name": b.event.name,
+                "venue": b.event.venue,
+                "date_time": b.event.date_time,
+            } if b.event else None
+        })
+    return result
+
+@app.post("/api/bookings/{booking_id}/cancel")
+def cancel_booking(booking_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    booking = db.query(Booking).filter(Booking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if booking.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to cancel this booking")
+    if booking.status == "cancelled":
+        raise HTTPException(status_code=400, detail="Booking is already cancelled")
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if booking.event and booking.event.date_time <= now:
+        raise HTTPException(status_code=400, detail="Cannot cancel a booking after event has started")
+
+    booking.status = "cancelled"
+    if booking.event:
+        booking.event.seats_available += booking.tickets
+    db.commit()
+    db.refresh(booking)
+    return booking
